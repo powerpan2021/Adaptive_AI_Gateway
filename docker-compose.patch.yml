@@ -1,0 +1,53 @@
+# ════════════════════════════════════════════════════════════════
+#  本地测试用 docker-compose 追加片段
+#  文件位置：C:\AI_Projects\Adaptive_AI_Gateway\CL\docker-compose.yml
+#
+#  操作：把下面 services 节点下的内容追加到你现有的 docker-compose.yml，
+#  然后在 open-webui 的 environment 里修改一行连接地址。
+# ════════════════════════════════════════════════════════════════
+
+services:
+
+  # ── 新增：智能路由层 ──────────────────────────────────────────
+  router:
+    build:
+      context: ./router          # 对应 CL\router\ 子目录
+      dockerfile: Dockerfile
+    container_name: adaptive-gateway-router
+    restart: unless-stopped
+    ports:
+      - "5000:5000"              # 本地访问 http://localhost:5000
+    environment:
+      # Windows 宿主机 Ollama（容器内用 host.docker.internal）
+      OLLAMA_BASE_URL:   "http://host.docker.internal:11434"
+      CLASSIFIER_MODEL:  "qwen2.5:14b"
+      # LiteLLM 在同一 compose 网络内
+      LITELLM_BASE_URL:  "http://litellm:4000"
+      LITELLM_API_KEY:   "sk-admin-gateway-2024"
+      # PostgreSQL 复用现有容器（把 postgres 改成你 compose 里实际的服务名和密码）
+      POSTGRES_DSN:      "postgresql://postgres:postgres@postgres:5432/postgres"
+      # 后台管理 Token（随便改一个）
+      ADMIN_TOKEN:       "local-admin-2024"
+      CLASSIFY_TIMEOUT:  "15"
+      LLM_TIMEOUT:       "120"
+    depends_on:
+      - litellm
+      - postgres
+    networks:
+      - gateway-net              # 改成你现有 compose 里实际的网络名
+
+  # ── 修改现有 open-webui 服务：把 OpenAI 连接改为指向路由层 ──
+  #
+  #  找到你的 open-webui 服务，在 environment 里：
+  #
+  #  【改之前】
+  #    OPENAI_API_BASE_URL: "http://litellm:4000/v1"
+  #    OPENAI_API_KEY:      "sk-admin-gateway-2024"
+  #
+  #  【改之后】
+  #    OPENAI_API_BASE_URL: "http://router:5000/v1"
+  #    OPENAI_API_KEY:      "sk-admin-gateway-2024"
+  #
+  #  如果 open-webui 没有用环境变量配置连接，
+  #  也可以在 Admin Panel → Settings → Connections 里手动改 URL。
+  #  把 http://litellm:4000/v1 改为 http://router:5000/v1 即可。
