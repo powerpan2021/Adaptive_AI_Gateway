@@ -1,0 +1,48 @@
+# ============================================================
+# 云端 docker-compose 追加片段
+# 服务器路径：/opt/adaptive-gateway/docker-compose.yml
+#
+# 操作：把下面 router 服务追加到现有 services 节点下，
+# 同时修改 open-webui 的 OPENAI_API_BASE_URL。
+# ============================================================
+
+services:
+
+  # ── 新增：智能路由层 ──────────────────────────────────────────
+  router:
+    build:
+      context: ./router
+      dockerfile: Dockerfile
+    container_name: adaptive-gateway-router
+    restart: unless-stopped
+    # 5000 端口不对公网开放，只供内部服务调用
+    # 阿里云安全组确保 5000 端口无公网入规则
+    expose:
+      - "5000"
+    environment:
+      # frp 隧道将本地 Ollama 映射到服务器，容器内通过宿主机 IP 访问
+      - OLLAMA_BASE_URL=http://172.17.0.1:11434
+      - CLASSIFIER_MODEL=qwen2.5:14b
+      - LITELLM_BASE_URL=http://litellm:4000
+      - LITELLM_API_KEY=sk-admin-gateway-2024
+      # 复用现有 postgres，路由日志写 router_logs 表
+      - POSTGRES_DSN=postgresql://litellm:litellm_pass@postgres:5432/litellm_db
+      # 强烈建议修改为强密码
+      - ADMIN_TOKEN=${ROUTER_ADMIN_TOKEN:-cloud-admin-2024}
+      - CLASSIFY_TIMEOUT=20
+      - LLM_TIMEOUT=120
+    depends_on:
+      - litellm
+      - postgres
+    networks:
+      - default
+
+  # ── 修改现有 open-webui：把连接改为指向路由层 ────────────────
+  # 找到现有 open-webui 服务，修改这一行：
+  #
+  # 改前：OPENAI_API_BASE_URL=http://litellm:4000/v1
+  # 改后：OPENAI_API_BASE_URL=http://router:5000/v1
+  #
+  # depends_on 改为：
+  # depends_on:
+  #   - router

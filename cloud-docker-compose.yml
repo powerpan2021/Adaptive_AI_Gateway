@@ -1,0 +1,147 @@
+# ============================================================
+# Adaptive AI Gateway - Docker Compose（云端版）
+# 路径: /opt/adaptive-gateway/docker-compose.yml
+# ============================================================
+
+services:
+
+  # ──────────────────────────────────────────────
+  # PostgreSQL
+  # ──────────────────────────────────────────────
+  postgres:
+    image: postgres:16-alpine
+    container_name: adaptive-gateway-postgres
+    environment:
+      - POSTGRES_USER=litellm
+      - POSTGRES_PASSWORD=litellm_pass
+      - POSTGRES_DB=litellm_db
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U litellm -d litellm_db"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ──────────────────────────────────────────────
+  # LiteLLM Proxy
+  # 访问地址: http://localhost:4000
+  # 管理面板: http://localhost:4000/ui  admin / admin123
+  # ──────────────────────────────────────────────
+  litellm:
+    image: ghcr.io/berriai/litellm:main-latest
+    container_name: adaptive-gateway-litellm
+    ports:
+      - "4000:4000"
+    volumes:
+      - ./litellm_config.yaml:/app/config.yaml:ro
+    environment:
+      - UI_USERNAME=admin
+      - UI_PASSWORD=admin123
+      - DATABASE_URL=postgresql://litellm:litellm_pass@postgres:5432/litellm_db
+      - STORE_MODEL_IN_DB=True
+    env_file:
+      - .env
+    command: >
+      --config /app/config.yaml
+      --port 4000
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:4000/health/liveliness"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+      start_period: 60s
+
+  # ──────────────────────────────────────────────
+  # 智能路由层（Phase 2 新增）
+  # 内部端口 5000，不对公网暴露
+  # 后台日志: curl http://localhost:5000/admin/logs
+  #           -H "Authorization: Bearer <ROUTER_ADMIN_TOKEN>"
+  # ──────────────────────────────────────────────
+  router:
+    build:
+      context: ./router
+      dockerfile: Dockerfile
+    container_name: adaptive-gateway-router
+    restart: unless-stopped
+    expose:
+      - "5000"
+    environment:
+      - OLLAMA_BASE_URL=http://172.17.0.1:11434
+      - CLASSIFIER_MODEL=qwen2.5:14b
+      - LITELLM_BASE_URL=http://litellm:4000
+      - LITELLM_API_KEY=sk-admin-gateway-2024
+      - POSTGRES_DSN=postgresql://litellm:litellm_pass@postgres:5432/litellm_db
+      - ADMIN_TOKEN=${ROUTER_ADMIN_TOKEN:-cloud-admin-2024}
+      - CLASSIFY_TIMEOUT=20
+      - LLM_TIMEOUT=120
+    depends_on:
+      litellm:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+  # ──────────────────────────────────────────────
+  # Open WebUI 标准版（3000 端口）
+  # ──────────────────────────────────────────────
+  open-webui:
+    image: ghcr.io/open-webui/open-webui:main
+    container_name: adaptive-gateway-webui
+    ports:
+      - "3000:8080"
+    volumes:
+      - webui_data:/app/backend/data
+    environment:
+      # ← 改为指向路由层
+      - OPENAI_API_BASE_URL=http://router:5000/v1
+      - OPENAI_API_KEY=${LITELLM_MASTER_KEY}
+      - OLLAMA_BASE_URL=
+      - WEBUI_SECRET_KEY=${WEBUI_SECRET_KEY}
+      - ENABLE_SIGNUP=true
+    env_file:
+      - .env
+    depends_on:
+      - router
+    restart: unless-stopped
+
+  # ──────────────────────────────────────────────
+  # Open WebUI 品牌定制版（3001 端口）
+  # ──────────────────────────────────────────────
+  open-webui-custom:
+    image: ghcr.io/open-webui/open-webui:main
+    container_name: adaptive-gateway-webui-custom
+    ports:
+      - "3001:8080"
+    volumes:
+      - webui_data:/app/backend/data
+      - /root/open-webui-custom/build:/app/build
+    environment:
+      # ← 同样改为指向路由层
+      - OPENAI_API_BASE_URL=http://router:5000/v1
+      - OPENAI_API_KEY=${LITELLM_MASTER_KEY}
+      - OLLAMA_BASE_URL=
+      - WEBUI_SECRET_KEY=${WEBUI_SECRET_KEY}
+      - ENABLE_SIGNUP=true
+    env_file:
+      - .env
+    depends_on:
+      - router
+    restart: unless-stopped
+
+# ──────────────────────────────────────────────
+# 数据卷
+# ──────────────────────────────────────────────
+volumes:
+  postgres_data:
+    driver: local
+  webui_data:
+    driver: local
